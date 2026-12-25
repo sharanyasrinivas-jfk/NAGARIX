@@ -1,0 +1,53 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NAGARIX</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"><script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script><style>#map{height:320px}:root{color-scheme:light dark}body{font:16px system-ui;max-width:640px;margin:auto;padding:16px}input,textarea,button{font:inherit;display:block;width:100%;box-sizing:border-box;margin:6px 0;padding:8px}article{border:1px solid #888;border-radius:8px;padding:12px;margin:8px 0}img{max-width:100%}</style>
+<h1>NAGARIX</h1><p>AI-powered Urban Intelligence Platform</p><p id="msg" role="status"></p>
+<form id="login"><input name="name" placeholder="Name" required><input name="password" type="password" placeholder="Password" required><button>Sign in</button></form>
+<form id="report" hidden><textarea name="description" placeholder="Describe the problem" minlength="5" required></textarea>
+<input name="lat" type="number" step="any" placeholder="Latitude" required><input name="lon" type="number" step="any" placeholder="Longitude" required>
+<button type="button" id="gps">Use my location</button><input name="severity" type="number" min="1" max="5" placeholder="Severity 1-5" required>
+<input name="photo" type="file" accept="image/*" required><button>Submit report</button></form><p id="stats"></p><div id="map" hidden></div><div id="list"></div>
+<script>
+let map, pins, token, role, key = crypto.randomUUID?.() ?? String(Math.random());
+const $ = id => document.getElementById(id), say = t => $('msg').textContent = t;
+async function api(path, body, extra={}) {
+  const r = await fetch('/api/v1/'+path, {method: body?'POST':'GET', body, headers:{Authorization:'Bearer '+token, ...extra}});
+  if (!r.ok) { const e = await r.json().catch(()=>({})); say(typeof e.detail==='string'?e.detail:'Request failed'); throw 0; }
+  return r;
+}
+const el = (tag, text, parent) => { const e = document.createElement(tag); e.textContent = text; parent.append(e); return e; };
+const NEXT = {supervisor:{triaged:['assigned','rejected'],completed:['verified','in_progress']},field_worker:{assigned:['in_progress'],in_progress:['completed']}};
+function draw(rows) {
+  if (!window.L) return;
+  $('map').hidden = false;
+  if (!map) { map = L.map('map'); L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap contributors'}).addTo(map); pins = L.layerGroup().addTo(map); }
+  pins.clearLayers();
+  for (const r of rows) L.circleMarker([r.lat,r.lon],{color:r.overdue?'red':'blue'}).bindPopup(`#${r.id} ${r.category} (${r.state})`).addTo(pins);
+  if (rows.length) map.fitBounds(rows.map(r=>[r.lat,r.lon]),{maxZoom:16}); else map.setView([22,79],4);
+}
+async function load() {
+  const rows = await (await api('incidents')).json(); $('list').replaceChildren(); draw(rows);
+  if (role==='supervisor') { const s = await (await api('stats')).json();
+    $('stats').textContent = `Overdue: ${s.overdue} · Average resolution: ${s.avg_resolution_hours ?? 'n/a'} h · Hotspots: ${s.hotspots.length}`; }
+  if (!rows.length) el('p','No incidents yet.',$('list'));
+  for (const r of rows) {
+    const a = el('article','',$('list'));
+    el('h3',`#${r.id} ${r.category} · ${r.state} · priority ${r.score}`+(r.overdue?' · OVERDUE':''),a); el('p',r.description,a);
+    el('p',`${r.lat}, ${r.lon}`+(r.duplicate_of?` · possible duplicate of #${r.duplicate_of}`:''),a);
+    for (const kind of ['before','after']) el('button',`View ${kind} photo`,a).onclick = async () => { el('img','',a).src = URL.createObjectURL(await (await api(`incidents/${r.id}/photo/${kind}`)).blob()); };
+    if (role==='supervisor') el('button','History',a).onclick = async () => { for (const x of await (await api(`incidents/${r.id}/history`)).json()) el('p',`${new Date(x.at*1000).toLocaleString()}: ${x.state} by ${x.actor}`,a); };
+    if (role==='citizen' && r.state==='verified') { const n = el('input','',a); n.type='number'; n.min=1; n.max=5; n.placeholder='Rate the repair 1-5';
+      el('button','Send rating',a).onclick = async () => { const f = new FormData(); f.set('rating',n.value); await api(`incidents/${r.id}/feedback`,f); say('Thank you'); }; }
+    let file;
+    if (r.state==='in_progress' && role==='field_worker') { el('label','After photo',a); file = el('input','',a); file.type='file'; file.accept='image/*'; }
+    for (const t of NEXT[role]?.[r.state] ?? []) el('button','Mark '+t.replace('_',' '),a).onclick = async () => {
+      const f = new FormData(); f.set('target',t); if (file?.files[0]) f.set('photo',file.files[0]);
+      await api(`incidents/${r.id}/state`,f); say('Updated'); load(); };
+  }
+}
+$('login').onsubmit = async e => { e.preventDefault(); const d = await (await api('login', new FormData(e.target))).json();
+  ({token, role} = d); e.target.hidden = true; $('report').hidden = role!=='citizen'; say('Signed in as '+role); load(); };
+$('gps').onclick = () => navigator.geolocation.getCurrentPosition(p => { $('report').lat.value = p.coords.latitude; $('report').lon.value = p.coords.longitude; }, () => say('Location unavailable'));
+$('report').onsubmit = async e => { e.preventDefault(); await api('incidents', new FormData(e.target), {'Idempotency-Key':key});
+  key = String(Math.random()); e.target.reset(); say('Report submitted'); load(); };
+</script>
+<footer><p>Developed by Sharanya S</p></footer>
